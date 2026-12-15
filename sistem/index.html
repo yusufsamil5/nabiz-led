@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nabız LED</title>
+<link rel="icon" href="data:,">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #101113; color: #fff; font: 16px/1.4 "Segoe UI", sans-serif; }
+main { max-width: 1120px; margin: 0 auto; padding: 24px; }
+header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+h1 { font-size: 20px; font-weight: 600; margin: 0; }
+#link { color: #b9bdc4; }
+.top { display: grid; grid-template-columns: 270px 1fr; gap: 24px; margin: 20px 0; align-items: stretch; }
+#bpm { font-size: 132px; font-weight: 700; line-height: 1; letter-spacing: -4px; font-variant-numeric: tabular-nums; }
+#unit { font-size: 20px; color: #b9bdc4; }
+#status { margin-top: 12px; font-size: 18px; min-height: 26px; }
+canvas { display: block; width: 100%; background: #000; border-radius: 6px; }
+#wave { height: 220px; }
+#strip { height: 76px; }
+#power { color: #b9bdc4; margin: 8px 0 24px; font-size: 14px; }
+.set { display: grid; grid-template-columns: 1fr 1fr; gap: 0 48px; }
+.row { display: grid; grid-template-columns: 140px 1fr; gap: 12px; align-items: center; min-height: 52px; border-top: 1px solid #2b2e33; padding: 8px 0; }
+.opts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+button, select, input[type=number] { font: inherit; color: #fff; background: #26292e; border: 1px solid #3c4047; border-radius: 4px; padding: 6px 12px; }
+button { cursor: pointer; }
+button.on { background: #fff; color: #101113; border-color: #fff; }
+:focus-visible { outline: 2px solid #6db1ff; outline-offset: 2px; }
+input[type=number] { width: 96px; }
+input[type=range] { width: 200px; accent-color: #fff; }
+input[type=color] { width: 48px; height: 34px; padding: 2px; background: #26292e; border: 1px solid #3c4047; border-radius: 4px; }
+output { min-width: 44px; font-variant-numeric: tabular-nums; }
+.off .set { opacity: .4; pointer-events: none; }
+@media (max-width: 800px) {
+  .top, .set { grid-template-columns: 1fr; }
+  #bpm { font-size: 96px; }
+}
+</style>
+</head>
+<body class="off">
+<main>
+  <header>
+    <h1>Nabız LED</h1>
+    <div id="link">Kart bağlı değil</div>
+  </header>
+  <div class="top">
+    <div>
+      <div id="bpm">--</div>
+      <div id="unit">BPM</div>
+      <div id="status"></div>
+    </div>
+    <canvas id="wave"></canvas>
+  </div>
+  <canvas id="strip"></canvas>
+  <div id="power"></div>
+  <div class="set">
+    <div class="row"><span>Efekt</span><div class="opts" data-cmd="mode">
+      <button value="0">Kalp</button><button value="1">Dalga</button><button value="2">Gösterge</button><button value="3">Akış</button>
+    </div></div>
+    <div class="row"><span>Renk</span><div class="opts" data-cmd="auto">
+      <button value="1">Nabza göre</button><button value="0">Sabit</button><input type="color" id="color" aria-label="Renk seç">
+    </div></div>
+    <div class="row"><label for="count">LED sayısı</label><div><input type="number" id="count" min="1" max="300"></div></div>
+    <div class="row"><label for="bright">Parlaklık</label><div class="opts"><input type="range" id="bright" min="5" max="255"><output id="brightOut"></output></div></div>
+    <div class="row"><label for="current">Adaptör</label><div><select id="current">
+      <option value="400">USB</option><option value="1000">1 A</option><option value="2000">2 A</option><option value="3000">3 A</option><option value="5000">5 A</option><option value="10000">10 A</option>
+    </select></div></div>
+    <div class="row"><span>Renk sırası</span><div class="opts" data-cmd="rgb">
+      <button value="0">GRB</button><button value="1">RGB</button>
+    </div></div>
+    <div class="row"><span>Hassasiyet</span><div class="opts" data-cmd="sens">
+      <button value="0">Az</button><button value="1">Orta</button><button value="2">Çok</button>
+    </div></div>
+    <div class="row"><span>Sensörsüz dene</span><div class="opts"><button id="demo">Kapalı</button><input type="range" id="demobpm" min="40" max="180" aria-label="Deneme nabzı"><output id="demoOut"></output></div></div>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const SIZE = 300
+let samples = []
+let leds = []
+let beats = -1
+let beatAt = 0
+let demo = 0
+let linked = false
+
+function send(cmd, value) {
+  fetch('/cmd', { method: 'POST', body: cmd + ' ' + value }).catch(() => {})
+}
+
+function settings(v) {
+  const [, , count, bright, current, rgb, mode, auto, color, sens, d, bpm] = v
+  const set = { mode, auto, rgb, sens }
+  for (const cmd in set) {
+    for (const b of document.querySelectorAll(`[data-cmd=${cmd}] button`)) b.classList.toggle('on', b.value === set[cmd])
+  }
+  const fill = (id, x) => { if (document.activeElement !== $(id)) $(id).value = x }
+  fill('count', count)
+  fill('bright', bright)
+  fill('current', current)
+  fill('color', '#' + color)
+  fill('demobpm', bpm)
+  $('brightOut').value = Math.round($('bright').value / 2.55) + '%'
+  $('demoOut').value = $('demobpm').value
+  demo = +d
+  $('demo').textContent = demo ? 'Açık' : 'Kapalı'
+  $('demo').classList.toggle('on', !!demo)
+}
+
+function pulse(v) {
+  const [, , signal, threshold, bpm, finger, locked, n] = v.map(Number)
+  samples.push([signal, threshold, finger])
+  if (samples.length > SIZE) samples.shift()
+  if (beats >= 0 && n !== beats && finger) beatAt = performance.now()
+  beats = n
+  $('bpm').textContent = bpm || '--'
+  $('status').textContent = !finger ? 'Parmağını sensöre koy' : locked ? '' : 'Ölçülüyor'
+}
+
+function strip(v) {
+  const s = v.slice(2).join(',')
+  leds = []
+  for (let i = 0; i + 2 < s.length; i += 3) leds.push([0, 1, 2].map(k => (s.charCodeAt(i + k) - 48) * 255 / 63))
+  $('power').textContent = v[1] + ' mA'
+}
+
+function fit(c) {
+  const r = devicePixelRatio || 1
+  const w = Math.round(c.clientWidth * r)
+  const h = Math.round(c.clientHeight * r)
+  if (c.width !== w || c.height !== h) {
+    c.width = w
+    c.height = h
+  }
+  const g = c.getContext('2d')
+  g.setTransform(r, 0, 0, r, 0, 0)
+  g.clearRect(0, 0, c.clientWidth, c.clientHeight)
+  return [g, c.clientWidth, c.clientHeight]
+}
+
+function drawWave() {
+  const [g, w, h] = fit($('wave'))
+  if (samples.length < 2) return
+  const values = samples.map(s => s[0])
+  const low = Math.min(...values)
+  const high = Math.max(...values)
+  const span = Math.max(80, high - low)
+  const x = i => w - (samples.length - 1 - i) * w / (SIZE - 1)
+  const y = v => h / 2 - (v - (low + high) / 2) / span * h * 0.84
+  g.lineWidth = 1
+  g.strokeStyle = '#5b6068'
+  g.beginPath()
+  samples.forEach((s, i) => g.lineTo(x(i), y(s[1])))
+  g.stroke()
+  g.lineWidth = 2.5
+  g.lineJoin = 'round'
+  g.strokeStyle = '#ff4d5e'
+  g.beginPath()
+  samples.forEach((s, i) => g.lineTo(x(i), y(s[0])))
+  g.stroke()
+}
+
+function drawStrip() {
+  const [g, w, h] = fit($('strip'))
+  const n = leds.length
+  if (!n) return
+  const step = w / n
+  const r = Math.min(step * 0.34, 13)
+  leds.forEach((c, i) => {
+    const x = step * (i + 0.5)
+    const [a, b, d] = c.map(v => Math.round(255 * Math.sqrt(v / 255)))
+    const glow = g.createRadialGradient(x, h / 2, 0, x, h / 2, h / 2)
+    const k = Math.max(...c) / 255
+    glow.addColorStop(0, `rgba(${a},${b},${d},${0.55 * k})`)
+    glow.addColorStop(1, `rgba(${a},${b},${d},0)`)
+    g.fillStyle = glow
+    g.fillRect(x - h / 2, 0, h, h)
+  })
+  leds.forEach((c, i) => {
+    const [a, b, d] = c.map(v => Math.round(255 * Math.sqrt(v / 255)))
+    g.fillStyle = `rgb(${a},${b},${d})`
+    g.fillRect(step * (i + 0.5) - r, h / 2 - r, r * 2, r * 2)
+  })
+}
+
+function frame() {
+  drawWave()
+  drawStrip()
+  $('bpm').style.color = performance.now() - beatAt < 140 ? '#ff4d5e' : '#fff'
+  requestAnimationFrame(frame)
+}
+
+function link(name) {
+  linked = !!name
+  document.body.classList.toggle('off', !linked)
+  $('link').textContent = linked ? 'ESP32 ' + name : 'Kart bağlı değil'
+  if (!linked) {
+    samples = []
+    leds = []
+    beats = -1
+    $('bpm').textContent = '--'
+    $('status').textContent = ''
+    $('power').textContent = ''
+  }
+}
+
+const stream = new EventSource('/stream')
+stream.addEventListener('link', e => link(e.data))
+stream.onerror = () => link('')
+stream.onmessage = e => {
+  for (const s of e.data.split('\n')) {
+    const v = s.split(',')
+    if (v[0] === 'P' && v.length === 8) pulse(v)
+    if (v[0] === 'L') strip(v)
+    if (v[0] === 'S' && v.length === 12) settings(v)
+  }
+}
+
+for (const b of document.querySelectorAll('[data-cmd] button')) b.onclick = () => send(b.parentNode.dataset.cmd, b.value)
+$('count').onchange = () => {
+  const n = Math.min(300, Math.max(1, Math.round(+$('count').value) || 1))
+  $('count').value = n
+  send('count', n)
+}
+$('current').onchange = () => send('current', $('current').value)
+$('color').onchange = () => {
+  send('color', $('color').value.slice(1))
+  send('auto', 0)
+}
+$('bright').oninput = () => { $('brightOut').value = Math.round($('bright').value / 2.55) + '%' }
+$('bright').onchange = () => send('bright', $('bright').value)
+$('demo').onclick = () => send('demo', demo ? 0 : 1)
+$('demobpm').oninput = () => { $('demoOut').value = $('demobpm').value }
+$('demobpm').onchange = () => send('demobpm', $('demobpm').value)
+
+frame()
+</script>
+</body>
+</html>
